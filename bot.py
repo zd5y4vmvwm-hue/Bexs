@@ -211,7 +211,7 @@ class Bot:
                 response = None
             else:
                 state["last_reply"] = now
-        self.store.save(chat_id, memory, state, update_id)
+        self.store.save(chat_id, memory, state, update_id if response is None else None)
         return response
 
 
@@ -298,13 +298,16 @@ def main():
                     if response:
                         try:
                             api.call(response[0], **response[1])
+                            with store.transaction():
+                                store.acknowledge(update["update_id"])
                         except APIError as error:
                             if error.code in {401, 409}:
                                 raise
-                            LOG.warning("Reply not confirmed (API code %d); continuing.", error.code)
-                            # Do not retry an ambiguous send: the server may have delivered it.
-                            if error.retry_after:
-                                stop.wait(error.retry_after)
+                            LOG.warning("Reply not confirmed (API code %d); stopping to avoid silently dropping or duplicating a reply.", error.code)
+                            # Do not advance the offset on a failed or ambiguous send.
+                            # Stop rather than automatically replaying a potentially delivered message.
+                            stop.set()
+                            break
             except APIError as error:
                 if error.code in {401, 409}:
                     raise
